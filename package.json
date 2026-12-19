@@ -1,0 +1,9 @@
+{
+  "name": "cordial-web-host",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test ./host-bridge.test.mjs ./audio-worklet.test.mjs ./audio-host.test.mjs ./storage.test.mjs ./fastflags-editor.test.mjs ./browser-config.test.mjs ./sha256-stream.test.mjs ./keyboard-focus.test.mjs",
+    "test:wasm": "bash ./wasm/build-probe.sh && node --test ./wasm/test-probe.mjs"
+  }
+}

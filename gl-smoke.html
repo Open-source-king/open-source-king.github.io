@@ -1,0 +1,12 @@
+<!doctype html><meta charset="utf-8"><title>Cordial GL smoke test</title>
+<style>body{font:14px system-ui;margin:24px;background:#f6f5f4;color:#222}canvas{border:2px solid #3584e4;background:#000;display:block;margin-bottom:12px}pre{background:#1e1e1e;color:#ddd;padding:12px;border-radius:8px;max-width:640px;min-height:180px}</style>
+<h3>Cordial GL smoke test — x86-64 guest → Blink → WebGL2</h3>
+<canvas id="canvas" width="256" height="256"></canvas><pre id="log"></pre>
+<script type="module">
+const log = document.getElementById('log');
+const w = new Worker('./gl-smoke-worker.mjs', { type: 'module' });
+const off = document.getElementById('canvas').transferControlToOffscreen();
+w.onmessage = e => { if (e.data.log) log.textContent += e.data.log + '\n'; if (e.data.done) window.__done = true; };
+w.onerror = e => { log.textContent += 'worker error: ' + e.message + '\n'; window.__done = true; };
+w.postMessage({ canvas: off }, [off]);
+</script>

@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en" data-theme="system">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#242424">
+  <script src="./coi-serviceworker.js"></script>
+  <title>Cordial</title>
+  <link rel="stylesheet" href="./shell.css">
+</head>
+<body>
+  <div id="launcher-window" class="application-window">
+    <header class="adw-headerbar" aria-label="Cordial header bar">
+      <div class="header-start">
+        <div class="profile-menu-wrap">
+          <button id="profile-trigger" class="flat-button profile-trigger" type="button" aria-haspopup="true" aria-expanded="false">
+            <span class="profile-avatar" aria-hidden="true">●</span>
+            <span id="profile-label">default</span>
+            <span class="chevron" aria-hidden="true">▾</span>
+          </button>
+          <div id="profile-popover" class="popover profile-popover" hidden>
+            <div class="popover-heading">Profiles</div>
+            <div id="profile-list" class="profile-list"></div>
+            <div class="popover-separator"></div>
+            <button id="new-profile" class="menu-item" type="button">＋ <span>New Profile…</span></button>
+            <button id="delete-profile" class="menu-item destructive" type="button">− <span>Delete Profile…</span></button>
+          </div>
+        </div>
+      </div>
+      <div class="header-title" aria-hidden="true"></div>
+      <div class="header-end">
+        <div class="app-menu-wrap">
+          <button id="app-menu-trigger" class="flat-button icon-button" type="button" aria-label="Main Menu" title="Main Menu" aria-haspopup="true" aria-expanded="false">☰</button>
+          <div id="app-menu-popover" class="popover app-menu-popover" hidden>
+            <button id="settings-open" class="menu-item" type="button"><span>Preferences</span></button>
+            <button id="doctor-open" class="menu-item" type="button"><span>Report a Problem</span></button>
+            <div class="popover-separator"></div>
+            <button id="about-open" class="menu-item" type="button"><span>About Cordial</span></button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <main class="launcher-content">
+      <section class="launcher-center" aria-label="Launch Roblox">
+        <button id="play-button" class="suggested-action pill launch-button" type="button">
+          <span class="roblox-icon" aria-hidden="true"><span></span></span>
+          <span>Roblox</span>
+        </button>
+        <p id="profile-note" class="profile-note" hidden></p>
+        <p id="launch-status" class="launch-status" aria-live="polite">Choose a profile, then launch Roblox.</p>
+      </section>
+      <footer class="launcher-footer">
+        <div class="build-import">
+          <button id="import-build" class="pill-button secondary-button" type="button">＋ Install / Import Roblox Build…</button>
+          <input id="build-picker" type="file" accept=".apk,.xapk,application/vnd.android.package-archive,application/zip" hidden>
+          <span id="build-status" class="muted-small">No browser build imported</span>
+        </div>
+        <span class="version-label"><span class="shell-brand-name">Cordial</span> · Browser</span>
+      </footer>
+    </main>
+  </div>
+
+  <dialog id="profile-dialog" class="adw-dialog compact-dialog">
+    <form id="profile-form" method="dialog">
+      <div class="dialog-header"><h2 id="profile-dialog-title">New Profile</h2><button class="flat-button icon-button" value="cancel" aria-label="Close">×</button></div>
+      <div class="dialog-content">
+        <label for="profile-name">Profile name</label>
+        <input id="profile-name" class="adw-input" autocomplete="off" maxlength="64" pattern="[A-Za-z0-9_-]+" placeholder="MyProfile" required>
+        <p class="helper-text">Use 1–64 ASCII letters, numbers, hyphens, or underscores.</p>
+        <p id="profile-error" class="error-text" hidden></p>
+      </div>
+      <div class="dialog-actions"><button class="pill-button secondary-button" value="cancel">Cancel</button><button id="profile-save" class="pill-button suggested-action" value="default">Create</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="settings-dialog" class="adw-dialog settings-dialog">
+    <div class="settings-window">
+      <div class="dialog-header settings-header">
+        <div><h2>Preferences</h2><p id="settings-profile-caption" class="subheading">Profile: default</p></div>
+        <button id="settings-close" class="flat-button icon-button" type="button" aria-label="Close preferences">×</button>
+      </div>
+      <div class="settings-layout">
+        <nav class="settings-nav" aria-label="Settings pages">
+          <button class="settings-nav-item active" data-settings-page="graphics" type="button"><span>▧</span> Graphics</button>
+          <button class="settings-nav-item" data-settings-page="framerate" type="button"><span>◷</span> Frame Rate Limit</button>
+          <button class="settings-nav-item" data-settings-page="general" type="button"><span>⚙</span> General</button>
+          <button class="settings-nav-item" data-settings-page="input" type="button"><span>⌖</span> Input</button>
+          <button class="settings-nav-item" data-settings-page="audio" type="button"><span>♫</span> Audio</button>
+          <button class="settings-nav-item" data-settings-page="session" type="button"><span>♙</span> Session</button>
+          <button class="settings-nav-item" data-settings-page="plugins" type="button"><span>▦</span> Plugins</button>
+          <button class="settings-nav-item" data-settings-page="diagnostics" type="button"><span>⚙</span> Shaders & Diagnostics</button>
+          <div class="settings-nav-divider"></div>
+          <button class="settings-nav-item" data-settings-page="fastflags" type="button"><span>{ }</span> FastFlags</button>
+        </nav>
+        <div class="settings-pages">
+          <section class="settings-page active" data-page="graphics">
+            <h3>Graphics</h3>
+            <p class="page-description">Choose the renderer and how Cordial presents frames.</p>
+            <div class="preferences-group">
+              <div class="group-title">Renderer</div>
+              <label class="preference-row"><span><strong>Graphics backend</strong><small>The browser backend uses GLES3 through WebGL2.</small></span><select data-config="graphics"><option value="automatic">Automatic</option><option value="gles">OpenGL ES</option><option value="vulkan" disabled>Vulkan (not available in browser)</option></select></label>
+              <label class="preference-row"><span><strong>Graphics optimization</strong><small>Controls the device profile Cordial reports to Roblox.</small></span><select data-config="graphics_optimization_mode"><option value="balanced">Balanced</option><option value="roblox-app">Roblox app</option><option value="mobile-tier">Mobile tier</option><option value="more-cores">More cores</option><option value="fewer-cores">Fewer cores</option></select></label>
+              <label class="preference-row"><span><strong>Present mode</strong><small>Browser compositor scheduling is authoritative.</small></span><select data-config="present_mode"><option value="automatic">Automatic</option><option value="mailbox">Mailbox</option><option value="fifo">FIFO</option><option value="immediate">Immediate</option></select></label>
+            </div>
+            <div class="info-banner"><span>ⓘ</span><span>Vulkan is intentionally unavailable in this browser backend. Rendering requires WebGL2; the launcher does not claim a software-renderer fallback.</span></div>
+          </section>
+
+          <section class="settings-page" data-page="framerate">
+            <h3>Frame Rate Limit</h3>
+            <p class="page-description">Set the maximum frame rate Cordial requests from the client.</p>
+            <div class="preferences-group">
+              <div class="group-title">Frame pacing</div>
+              <label class="preference-row"><span><strong>Frame rate limit</strong><small>Display refresh follows the browser display cadence.</small></span><select data-config="frame_rate_limit"><option value="display">Display refresh</option><option value="cap90">90 fps</option><option value="cap120">120 fps</option><option value="cap144">144 fps</option><option value="cap165">165 fps</option><option value="cap240">240 fps</option><option value="cap360">360 fps</option><option value="cap480">480 fps</option></select></label>
+              <label class="preference-row"><span><strong>Throttle when hidden</strong><small>Reduce Cordial's keepalive while the game is not visible.</small></span><select data-config="throttle"><option value="visible">When hidden</option><option value="unfocused">When unfocused</option><option value="off">Never</option></select></label>
+            </div>
+          </section>
+
+          <section class="settings-page" data-page="general">
+            <h3>General</h3>
+            <p class="page-description">Appearance and runtime behaviour for this Cordial shell.</p>
+            <div class="preferences-group">
+              <div class="group-title">Appearance</div>
+              <label class="preference-row"><span><strong>Color scheme</strong><small>Follow the browser/desktop preference or choose a fixed theme.</small></span><select data-config="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+              <div class="group-title group-title-spaced">Performance</div>
+              <label class="preference-row"><span><strong>Feral GameMode</strong><small>Request host performance scheduling. Not available from a browser sandbox.</small></span><input data-config="gamemode" type="checkbox" class="adw-switch" disabled></label>
+              <label class="preference-row"><span><strong>Close when leaving a game</strong><small>Return to the launcher when the guest process exits.</small></span><input data-config="close_on_leave" type="checkbox" class="adw-switch"></label>
+            </div>
+            <div class="info-banner"><span>ⓘ</span><span>Appearance is persisted in the machine-wide shell configuration. Native host-only performance controls remain unavailable in a webpage.</span></div>
+          </section>
+
+          <section class="settings-page" data-page="input">
+            <h3>Input</h3>
+            <p class="page-description">Configure pointer behavior and controller forwarding.</p>
+            <div class="preferences-group">
+              <div class="group-title">Mouse</div>
+              <label class="preference-row"><span><strong>Mouse acceleration</strong><small>Whether the desktop pointer profile also affects camera movement.</small></span><select data-config="pointer_acceleration"><option value="unlocked">Camera movement stays raw</option><option value="always">Apply to mouse and camera</option></select></label>
+              <label class="preference-row"><span><strong>Controllers</strong><small>Forward connected gamepads to Roblox.</small></span><input data-config="gamepad" type="checkbox" class="adw-switch"></label>
+            </div>
+          </section>
+
+          <section class="settings-page" data-page="audio">
+            <h3>Audio</h3>
+            <p class="page-description">Browser audio devices are selected by the host. Microphone permission is requested only when a game input stream starts.</p>
+            <div class="preferences-group">
+              <div class="group-title">Playback</div>
+              <div class="preference-row"><span><strong>Output device</strong><small id="audio-output-status">Browser default output</small></span><span class="device-state">System default</span></div>
+              <div class="group-title group-title-spaced">Microphone</div>
+              <div class="preference-row"><span><strong>Input device</strong><small id="audio-input-status">Permission is not requested until Roblox starts capture.</small></span><span id="microphone-state" class="device-state">Not active</span></div>
+              <div class="preference-row"><span><strong>Browser audio sample rate</strong><small>Negotiated from the host AudioContext.</small></span><span id="audio-rate" class="device-state">48,000 Hz default</span></div>
+            </div>
+            <div class="info-banner"><span>ⓘ</span><span>AudioWorklet playback and microphone capture share the browser AudioContext. The browser may choose a different hardware rate; Cordial reports the actual context rate.</span></div>
+          </section>
+
+          <section class="settings-page" data-page="session">
+            <h3>Account Session</h3>
+            <p class="page-description">Import a Roblox .ROBLOSECURITY cookie for the selected profile. The value is encrypted in browser storage and only staged as Cordial's cookie store inside the guest filesystem at launch.</p>
+            <div class="preferences-group">
+              <div class="group-title">Roblox session cookie</div>
+              <div class="session-input-row"><label class="sr-only" for="session-cookie">.ROBLOSECURITY cookie</label><input id="session-cookie" class="adw-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="Paste .ROBLOSECURITY value" aria-describedby="session-cookie-help"></div>
+              <p id="session-cookie-help" class="helper-text session-help">Do not share this value. Cordial will never print it in logs.</p>
+              <div class="session-actions"><span id="session-status" class="device-state">No imported session</span><div><button id="session-clear" class="pill-button secondary-button" type="button">Clear</button> <button id="session-save" class="pill-button suggested-action" type="button">Import Session</button></div></div>
+            </div>
+            <div class="info-banner warning-banner"><span>!</span><span>Browser encryption is not an OS keyring. Your browser profile and same-origin scripts remain security boundaries; do not use this on an untrusted origin or shared browser account.</span></div>
+          </section>
+
+          <section class="settings-page" data-page="plugins">
+            <h3>Plugins</h3>
+            <p class="page-description">Plugins run with the permissions granted to this profile.</p>
+            <div class="preferences-group">
+              <label class="preference-row"><span><strong>Use Plugins</strong><small>Disable profile plugins for troubleshooting.</small></span><input id="plugins-enabled" type="checkbox" class="adw-switch" checked></label>
+              <div id="plugins-list"></div>
+              <div class="empty-row" id="plugins-empty">No installed Cordial plugins were found in the shared data store.</div>
+            </div>
+            <p class="helper-text">Plugin installation and capability grants are managed by Cordial's plugin system; this browser shell does not fabricate plugin entries.</p>
+          </section>
+
+          <section class="settings-page" data-page="diagnostics">
+            <h3>Shaders & Diagnostics</h3>
+            <p class="page-description">Optional overlays and browser runtime diagnostics.</p>
+            <div class="preferences-group">
+              <label class="preference-row"><span><strong>Shaders (vkBasalt)</strong><small>Vulkan post-processing is not supported by the WebGL2 browser renderer.</small></span><input id="vkbasalt-toggle" type="checkbox" class="adw-switch" disabled></label>
+              <label class="preference-row"><span><strong>Frame pacing diagnostics</strong><small>Show the browser's available runtime and frame timing information.</small></span><input id="diagnostics-toggle" type="checkbox" class="adw-switch"></label>
+            </div>
+            <div class="info-banner warning-banner"><span>!</span><span>VkBasalt/MangoHUD desktop layers cannot be loaded in a browser. The diagnostics panel reports only measurements actually provided by the browser host.</span></div>
+            <button id="open-doctor-from-settings" class="pill-button secondary-button">Run Browser Diagnostics…</button>
+          </section>
+
+          <section class="settings-page" data-page="fastflags">
+            <h3>FastFlags</h3>
+            <p class="page-description">Engine flag overrides in the same flat JSON format used by Bloxstrap. Applies on the next launch.</p>
+            <div class="preferences-group editor-group">
+              <div class="group-title editor-heading"><span>Engine flag overrides</span><span class="editor-actions"><button id="flags-import" class="text-button" type="button">Import…</button><button id="flags-clear" class="text-button destructive" type="button">Clear all</button></span></div>
+              <div class="code-editor" id="flags-editor-wrap">
+                <pre id="flags-highlight" aria-hidden="true"><code>{}</code></pre>
+                <textarea id="flags-editor" spellcheck="false" autocapitalize="off" autocomplete="off" aria-label="FastFlags JSON editor">{}</textarea>
+              </div>
+              <input id="flags-picker" type="file" accept=".json,application/json" hidden>
+              <div class="editor-footer"><code id="flags-path">~/.local/share/cordial/profiles/default/flags.json</code><span id="flags-status" aria-live="polite">Not saved</span><button id="flags-apply" class="pill-button suggested-action" type="button">Apply</button></div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <dialog id="doctor-dialog" class="adw-dialog doctor-dialog">
+    <div class="dialog-header"><div><h2>Report a Problem</h2><p class="subheading">Browser diagnostics</p></div><button id="doctor-close" class="flat-button icon-button" type="button" aria-label="Close">×</button></div>
+    <div class="doctor-content">
+      <div id="doctor-summary" class="doctor-summary">Checking browser capabilities…</div>
+      <div id="doctor-checks" class="doctor-checks"></div>
+      <div class="info-banner warning-banner"><span>ⓘ</span><span>This is the browser-host subset of <code>cordial --doctor</code>. A webpage cannot inspect the host's Wayland/X11 session, Vulkan driver, desktop keyring, Deno installation, or disk mount permissions.</span></div>
+      <div class="doctor-actions"><button id="doctor-copy" class="pill-button secondary-button" type="button">Copy Report</button><button id="doctor-refresh" class="pill-button suggested-action" type="button">Run Again</button></div>
+    </div>
+  </dialog>
+
+  <dialog id="about-dialog" class="adw-dialog compact-dialog about-dialog">
+    <div class="dialog-header"><h2>About Cordial</h2><button id="about-close" class="flat-button icon-button" type="button" aria-label="Close">×</button></div>
+    <div class="dialog-content about-content">
+      <img src="./assets/cordial.svg" class="cordial-mark about-mark brand-icon" alt="">
+      <h3 class="about-brand-name">Cordial</h3>
+      <p>Browser launcher for the x86-64 Cordial runtime.</p>
+      <p class="helper-text">The frontend mirrors the native libadwaita shell; Blink and the guest loader are built separately and staged into <code>web/build/</code>.</p>
+    </div>
+  </dialog>
+
+  <section id="runtime-view" class="runtime-view" hidden aria-label="Roblox runtime">
+    <canvas id="cordial-canvas" tabindex="0" aria-label="Roblox game surface"></canvas>
+    <header class="runtime-toolbar">
+      <div class="runtime-brand"><img src="./assets/cordial.svg" class="cordial-mark small-mark brand-icon" alt=""><span class="runtime-brand-name">Cordial</span><span id="runtime-profile" class="runtime-profile"></span></div>
+      <div class="runtime-actions"><span id="runtime-state" class="runtime-state">Starting…</span><button id="runtime-focus" class="runtime-button" type="button" title="Enter fullscreen and request Keyboard Lock">Focus</button><button id="runtime-logs-toggle" class="runtime-button" type="button">Logs</button><button id="runtime-settings-toggle" class="runtime-button" type="button">Settings</button><button id="runtime-return" class="runtime-button" type="button">Return to Launcher</button></div>
+    </header>
+    <aside id="runtime-drawer" class="runtime-drawer" hidden>
+      <div class="drawer-header"><strong>Runtime diagnostics</strong><button id="runtime-drawer-close" class="flat-button icon-button" type="button">×</button></div>
+      <pre id="runtime-log" role="log" aria-live="polite">Waiting for Blink output…</pre>
+      <div id="runtime-metrics" class="runtime-metrics">Frame timing: not reported by the current host build</div>
+    </aside>
+  </section>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <script type="module" src="./launcher.js"></script>
+</body>
+</html>
