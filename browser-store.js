@@ -138,7 +138,7 @@ export class BrowserStore {
       throw error;
     }
     const metadata = {
-      schema: 1, sha256: key, original_name: file.name,
+      schema: 1, sha256: key, original_name: file.name, extension,
       media_type: file.type || (extension === 'apk' ? 'application/vnd.android.package-archive' : 'application/zip'),
       size_bytes: file.size, imported_at: new Date().toISOString(),
       status: 'pending-validation', launchable: false,
@@ -149,31 +149,52 @@ export class BrowserStore {
   }
 }
 
-export async function copyOpfsTreeToEmscripten(store, fs, sourcePath, targetPath) {
+const COPY_CHUNK = 4 * 1024 * 1024;
+const alreadyExists = error => /exist/i.test(String(error?.message ?? error)) || error?.errno === 20;
+
+/* Copy an OPFS tree into the Emscripten VFS. Files are streamed in bounded
+ * chunks (FS.open/FS.write) so a large APK is never materialised as one extra
+ * ArrayBuffer on top of its VFS copy. `skip(sourcePath)` omits entries. */
+export async function copyOpfsTreeToEmscripten(store, fs, sourcePath, targetPath, { skip = () => false } = {}) {
   const entries = await store.list(sourcePath);
-  try { fs.mkdirTree(targetPath); } catch (error) { if (!String(error).includes('exist')) throw error; }
+  try { fs.mkdirTree(targetPath); } catch (error) { if (!alreadyExists(error)) throw error; }
   for (const entry of entries) {
     const from = `${sourcePath}/${entry.name}`;
     const to = `${targetPath}/${entry.name}`;
-    if (entry.kind === 'directory') await copyOpfsTreeToEmscripten(store, fs, from, to);
-    else {
-      const bytes = await store.readBytes(from);
-      const parent = to.slice(0, to.lastIndexOf('/'));
-      try { fs.mkdirTree(parent); } catch {}
-      fs.writeFile(to, bytes);
-    }
+    if (skip(from, to)) continue;
+    if (entry.kind === 'directory') { await copyOpfsTreeToEmscripten(store, fs, from, to, { skip }); continue; }
+    const file = await (await store.fileHandle(from)).getFile();
+    const stream = fs.open(to, 'w');
+    try {
+      for (let offset = 0; offset < file.size; offset += COPY_CHUNK) {
+        const chunk = new Uint8Array(await file.slice(offset, Math.min(file.size, offset + COPY_CHUNK)).arrayBuffer());
+        fs.write(stream, chunk, 0, chunk.length, offset);
+      }
+    } finally { fs.close(stream); }
   }
 }
 
-export async function copyEmscriptenTreeToOpfs(store, fs, sourcePath, targetPath, { skip = () => false } = {}) {
+/* Copy an Emscripten VFS tree back to OPFS. With `prune`, OPFS entries that no
+ * longer exist in the VFS are removed (so guest-side deletions persist), except
+ * those `skip` names. */
+export async function copyEmscriptenTreeToOpfs(store, fs, sourcePath, targetPath, { skip = () => false, prune = false } = {}) {
   const stat = fs.stat(sourcePath);
   if (fs.isDir(stat.mode)) {
     await store.ensureDir(targetPath);
-    for (const name of fs.readdir(sourcePath)) {
-      if (name === '.' || name === '..') continue;
+    const names = fs.readdir(sourcePath).filter(name => name !== '.' && name !== '..');
+    for (const name of names) {
       const source = `${sourcePath.replace(/\/$/, '')}/${name}`;
       const target = `${targetPath.replace(/\/$/, '')}/${name}`;
-      if (!skip(source, target)) await copyEmscriptenTreeToOpfs(store, fs, source, target, { skip });
+      if (!skip(source, target)) await copyEmscriptenTreeToOpfs(store, fs, source, target, { skip, prune });
+    }
+    if (prune) {
+      const present = new Set(names);
+      for (const entry of await store.list(targetPath)) {
+        const target = `${targetPath.replace(/\/$/, '')}/${entry.name}`;
+        if (!present.has(entry.name) && !skip(`${sourcePath.replace(/\/$/, '')}/${entry.name}`, target)) {
+          await store.remove(target, entry.kind === 'directory');
+        }
+      }
     }
   } else {
     const parent = targetPath.slice(0, targetPath.lastIndexOf('/'));

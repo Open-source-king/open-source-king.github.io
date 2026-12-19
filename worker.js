@@ -57,7 +57,10 @@ async function stageAndLaunch(data) {
   const guestProfile = `${PROFILE_ROOT}/${profile}`.replace(/^home\/cordial/, home);
   fs.mkdirTree(guestProfile);
   const sourceProfile = `${PROFILE_ROOT}/${profile}`;
-  await copyOpfsTreeToEmscripten(store, fs, sourceProfile, guestProfile);
+  // The encrypted vault record has no use inside the guest; keeping it out of
+  // the VFS also means the copy-back below cannot overwrite a newer vault write.
+  const vaultFile = `${sourceProfile}/session-cookie.enc`;
+  await copyOpfsTreeToEmscripten(store, fs, sourceProfile, guestProfile, { skip: source => source === vaultFile });
   await copyOpfsTreeToEmscripten(store, fs, XDG_CONFIG, `${home}/.config`);
   await copyOpfsTreeToEmscripten(store, fs, PLUGIN_ROOT, `${home}/.local/share/cordial/plugins`);
 
@@ -69,19 +72,34 @@ async function stageAndLaunch(data) {
   const meta = await store.readJson(`${relativeBuild}/metadata.json`, null);
   if (!meta || meta.sha256 !== build.sha256) throw new Error('The selected build package is missing from persistent browser storage.');
 
-  // Stage the content-addressed archive into Blink's VFS even while it remains
-  // pending validation. This mirrors native Cordial's version-store boundary:
-  // importing is real and persistent, but it never implies the archive is safe
-  // or launchable. The validator/extractor is a separate required step.
+  // Fail fast, before copying hundreds of MB, if the package has not passed
+  // validation/extraction. Importing alone never makes a build launchable.
+  if (meta.status !== 'validated-x86_64' || meta.launchable !== true) {
+    throw new Error(meta.status === 'rejected'
+      ? `The selected package was rejected: ${meta.reason || 'validation failed'}.`
+      : `The selected package (${meta.original_name || build.extension}) has not been validated yet. Reopen the launcher so it can finish validating, or re-import it.`);
+  }
+  const apkRelative = String(meta.apk_file || '');
+  if (!/^(?:original\.(?:apk|xapk)|xapk\/[A-Za-z0-9._-]+\.apk)$/.test(apkRelative)) throw new Error('Validated build metadata names an unexpected APK path.');
   const sourceBuild = `${BUILD_ROOT}/.incoming/${build.sha256}`;
   const guestBuild = `${home}/.local/share/cordial/builds/.incoming/${build.sha256}`;
-  await copyOpfsTreeToEmscripten(store, fs, sourceBuild, guestBuild);
-  if (meta.status !== 'validated-x86_64' || meta.launchable !== true) {
-    throw new Error(`The selected package (${meta.original_name || build.extension}) is safely stored and staged in Blink's virtual filesystem, but it is not launchable yet. APK signature/version validation and x86-64 library extraction have not completed.`);
-  }
-  const apkPath = `${guestBuild}/original.${build.extension}`;
+  // Only the files the guest needs: the selected APK and the extracted
+  // x86-64 libraries (not the original XAPK wrapper or split APKs).
+  const originalPath = `${sourceBuild}/original.${build.extension}`;
+  await copyOpfsTreeToEmscripten(store, fs, sourceBuild, guestBuild, {
+    skip: source => source === originalPath && apkRelative !== `original.${build.extension}`,
+  });
+  const apkPath = `${guestBuild}/${apkRelative}`;
   const libDir = `${guestBuild}/lib/x86_64`;
   const libraryPath = `${libDir}/libroblox.so`;
+  try { fs.stat(apkPath); } catch { throw new Error('The validated APK is missing from the staged virtual filesystem.'); }
+  // Integrity sanity check against what the validator recorded (not a
+  // security boundary: the metadata lives in the same origin storage).
+  for (const lib of Array.isArray(meta.libs) ? meta.libs : []) {
+    if (!/^[A-Za-z0-9_.+-]+\.so$/.test(lib.name)) throw new Error('Validated build metadata lists an invalid library name.');
+    let size = -1; try { size = fs.stat(`${libDir}/${lib.name}`).size; } catch {}
+    if (size !== lib.size) throw new Error(`Staged ${lib.name} does not match the validated size; re-import the package.`);
+  }
   try { fs.stat(libraryPath); } catch { throw new Error('Validated build metadata says launchable, but lib/x86_64/libroblox.so is missing from the staged virtual filesystem.'); }
 
   // Decrypt the profile's session only after the selected package has passed
@@ -146,11 +164,14 @@ async function stageAndLaunch(data) {
         await vault.saveCookieStore(profile, guestCookies);
         try { fs.unlink(cookiePath); } catch {}
       }
+      // The vault record was written above; never overwrite it with a copy of
+      // the VFS (it is not staged there), and never persist plaintext cookies.
       await copyEmscriptenTreeToOpfs(store, fs, guestProfile, `${sourceProfile}`, {
-        skip: source => source === cookiePath,
+        skip: source => source === cookiePath || source === `${guestProfile}/session-cookie.enc`,
+        prune: true,
       });
-      await copyEmscriptenTreeToOpfs(store, fs, `${home}/.config/cordial`, `${XDG_CONFIG}/cordial`);
-      await copyEmscriptenTreeToOpfs(store, fs, `${home}/.local/share/cordial/plugins`, PLUGIN_ROOT);
+      await copyEmscriptenTreeToOpfs(store, fs, `${home}/.config/cordial`, `${XDG_CONFIG}/cordial`, { prune: true });
+      await copyEmscriptenTreeToOpfs(store, fs, `${home}/.local/share/cordial/plugins`, PLUGIN_ROOT, { prune: true });
     } catch (error) { send('log', `Could not persist guest profile/config changes: ${error?.message || error}`); }
     launchInProgress = false;
     send('game-exit', `cordial-run exited with ${exitCode}`, { code: exitCode });

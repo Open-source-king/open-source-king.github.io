@@ -57,26 +57,22 @@ export class SessionVault {
 
   async key() {
     const db = await this.db();
-    let key = await getValue(db, 'aes-gcm-key');
-    if (!key) {
-      key = await this.scope.crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
-      await putValue(db, 'aes-gcm-key', key);
-    }
-    return key;
+    const load = async () => {
+      let key = await getValue(db, 'aes-gcm-key');
+      if (!key) {
+        key = await this.scope.crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+        await putValue(db, 'aes-gcm-key', key);
+      }
+      return key;
+    };
+    // The page and the runtime worker share this IndexedDB; without a lock they
+    // could each create a key and the loser's ciphertext would be undecryptable.
+    const locks = this.scope.navigator?.locks;
+    return locks?.request ? locks.request('cordial-session-vault-key', load) : load();
   }
 
   async save(profile, rawCookie) {
-    const value = normalizeRobloxCookie(rawCookie);
-    const iv = this.scope.crypto.getRandomValues(new Uint8Array(12));
-    const ciphertext = await this.scope.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await this.key(), encoder.encode(value));
-    const record = {
-      schema: 1, type: 'cookie-value',
-      algorithm: 'AES-GCM-256',
-      iv: [...iv].map(v => v.toString(16).padStart(2, '0')).join(''),
-      ciphertext: [...new Uint8Array(ciphertext)].map(v => v.toString(16).padStart(2, '0')).join(''),
-      updated_at: new Date().toISOString()
-    };
-    await this.store.writeJson(`home/cordial/.local/share/cordial/profiles/${profile}/session-cookie.enc`, record);
+    await this.encryptText(profile, normalizeRobloxCookie(rawCookie), 'cookie-value');
     return true;
   }
 

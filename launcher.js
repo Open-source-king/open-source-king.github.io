@@ -1,5 +1,6 @@
 import { CordialBrowserHostBridge } from './host-bridge.js';
 import { BrowserStore, BUILD_ROOT, PLUGIN_ROOT, PROFILE_ROOT, SHELL_CONFIG, validProfileName } from './browser-store.js';
+import { validateStoredBuild, VALIDATOR_VERSION } from './apk-validator.js';
 import { SessionVault, cordialCookieStoreText, normalizeRobloxCookie } from './session-vault.js';
 import { escapeHtml as safeText, highlightJson, validateFastFlags } from './fastflags-editor.js';
 import { enterGameFocus, leaveGameFocus } from './keyboard-focus.js';
@@ -21,6 +22,10 @@ const vault = new SessionVault({ store });
 let config = structuredClone(DEFAULTS);
 let activeProfile = 'default';
 let importedBuild = null;
+let buildMeta = null;
+let validating = null;
+let guestRunning = false;
+let guestExitWaiters = [];
 let worker = null;
 let host = null;
 let runtimeReady = false;
@@ -197,26 +202,73 @@ function syncSettingsControls() {
 }
 
 async function loadSelectedBuild() {
+  buildMeta = null;
   try {
     const selected = await store.readJson(`${BUILD_ROOT}/selected-build.json`, null);
     if (!selected?.sha256 || !/^[0-9a-f]{64}$/.test(selected.sha256)) { importedBuild = null; }
     else importedBuild = selected;
   } catch { importedBuild = null; }
+  if (importedBuild) {
+    buildMeta = await store.readJson(`${BUILD_ROOT}/.incoming/${importedBuild.sha256}/metadata.json`, null).catch(() => null);
+    if (buildMeta && !importedBuild.extension) importedBuild.extension = buildMeta.extension || 'apk';
+    // A package imported before validation existed (or interrupted mid-way)
+    // is validated now, so it never stays "awaiting validation" forever.
+    const needsValidation = buildMeta && (buildMeta.status === 'pending-validation' ||
+      (buildMeta.status === 'validated-x86_64' && buildMeta.validator !== VALIDATOR_VERSION));
+    if (needsValidation) { updateBuildStatus(); await runValidation(); return; }
+  }
   updateBuildStatus();
 }
-function updateBuildStatus() {
-  if (!importedBuild) { $('#build-status').textContent = 'No browser build imported'; return; }
-  const ext = importedBuild.extension?.toUpperCase() || 'APK';
-  $('#build-status').textContent = `${importedBuild.original_name || ext} · imported, awaiting validation`;
+
+function buildLaunchable() {
+  return !!(importedBuild && buildMeta?.status === 'validated-x86_64' && buildMeta.launchable === true);
+}
+
+function updateBuildStatus(progress = null) {
+  const el = $('#build-status');
+  if (!importedBuild) { el.textContent = 'No browser build imported'; return; }
+  const name = importedBuild.original_name || importedBuild.extension?.toUpperCase() || 'APK';
+  if (progress) { el.textContent = `${name} · validating: ${progress.step}${progress.fraction > 0 ? ` (${Math.round(progress.fraction * 100)}%)` : '…'}`; return; }
+  if (!buildMeta) el.textContent = `${name} · package data missing, re-import it`;
+  else if (buildMeta.status === 'validated-x86_64') el.textContent = `${name} · ${buildMeta.package || 'Roblox'} ${buildMeta.version_name || ''} · ready (x86-64)`.replace(/\s+·/, ' ·');
+  else if (buildMeta.status === 'rejected') el.textContent = `${name} · rejected: ${buildMeta.reason || 'validation failed'}`;
+  else el.textContent = `${name} · imported, validation pending`;
+}
+
+function runValidation() {
+  if (!importedBuild) return Promise.resolve();
+  if (validating) return validating;
+  const sha = importedBuild.sha256;
+  validating = (async () => {
+    try {
+      setLaunchStatus('Validating the imported package…');
+      buildMeta = await validateStoredBuild(store, sha, {
+        onProgress: (step, fraction) => updateBuildStatus({ step, fraction }),
+      });
+      if (importedBuild?.sha256 === sha) {
+        importedBuild.extension = buildMeta.extension;
+        await store.writeJson(`${BUILD_ROOT}/selected-build.json`, importedBuild);
+      }
+      setLaunchStatus(buildLaunchable() ? 'Build validated. Ready to launch Roblox.' : `Package rejected: ${buildMeta.reason}`, !buildLaunchable());
+    } catch (error) {
+      setLaunchStatus(`Validation failed: ${error.message}`, true);
+      toast(`Validation failed: ${error.message}`, 8000);
+    } finally {
+      validating = null;
+      updateBuildStatus();
+    }
+  })();
+  return validating;
 }
 
 async function importBuild(file) {
   const metadata = await store.importBuild(file);
-  importedBuild = { sha256: metadata.sha256, extension: file.name.toLowerCase().endsWith('.xapk') ? 'xapk' : 'apk', original_name: metadata.original_name };
+  importedBuild = { sha256: metadata.sha256, extension: metadata.extension, original_name: metadata.original_name };
+  buildMeta = metadata;
   await store.writeJson(`${BUILD_ROOT}/selected-build.json`, importedBuild);
   updateBuildStatus();
-  $('#launch-status').textContent = 'Build imported. ABI/signature/version validation is still required before launch.';
-  toast(`Imported ${file.name}; stored under SHA-256 ${metadata.sha256.slice(0, 12)}…`);
+  toast(`Imported ${file.name}; validating…`);
+  await runValidation();
 }
 
 async function saveSession() {
@@ -268,7 +320,10 @@ async function runDiagnostics() {
   add(runner ? 'ok' : 'fail','Guest cordial-run ELF',runner ? 'Guest loader artifact found.' : 'Missing web/build/cordial-run; build the x86-64 guest executable and stage it.');
   if (importedBuild) {
     const meta = await store.readJson(`${BUILD_ROOT}/.incoming/${importedBuild.sha256}/metadata.json`, null).catch(() => null);
-    add('warn','Imported Roblox package',meta ? `${meta.original_name} is stored as raw input; it is not validated/extracted and is not launchable.` : 'Selected build metadata is missing.');
+    if (!meta) add('warn','Imported Roblox package','Selected build metadata is missing.');
+    else if (meta.status === 'validated-x86_64') add('ok','Imported Roblox package',`${meta.original_name}: ${meta.package} ${meta.version_name || ''} validated; x86-64 libraries extracted. APK signature is present but not cryptographically verified.`);
+    else if (meta.status === 'rejected') add('fail','Imported Roblox package',`${meta.original_name} was rejected: ${meta.reason}`);
+    else add('warn','Imported Roblox package',`${meta.original_name} is stored but validation has not completed.`);
   } else add('warn','Roblox build store','No imported package selected.');
   add('info','Host system checks','Wayland/X11, Vulkan driver, desktop keyring, Deno, and disk-level checks require the native host and are not observable from this webpage.');
   const fails = checks.filter(c => c.level === 'fail').length;
@@ -314,7 +369,16 @@ function requestGesture(action) {
   toast(message, 8000);
 }
 
-function startWorkerAndLaunch() {
+async function startWorkerAndLaunch() {
+  if (!importedBuild) { setLaunchStatus('No Roblox build selected. Import an APK or XAPK first.', true); return; }
+  if (validating) { setLaunchStatus('Still validating the package; try again in a moment.'); return; }
+  if (!buildLaunchable()) {
+    if (buildMeta?.status === 'pending-validation') await runValidation();
+    if (!buildLaunchable()) {
+      setLaunchStatus(buildMeta?.status === 'rejected' ? `Package rejected: ${buildMeta.reason}` : 'The imported package is not launchable; re-import it.', true);
+      return;
+    }
+  }
   if (typeof HTMLCanvasElement === 'undefined' || typeof HTMLCanvasElement.prototype.transferControlToOffscreen !== 'function') {
     setLaunchStatus('OffscreenCanvas transfer is required for browser rendering.', true);
     appendLog('Cannot launch: this browser does not support transferring the game canvas to the Blink worker.');
@@ -333,16 +397,11 @@ function startWorkerAndLaunch() {
   setLaunchStatus('Loading Blink WebAssembly…');
   try {
     worker = new Worker('./worker.js', { type: 'module' });
-    const canvas = $('#cordial-canvas');
-    if (typeof canvas.transferControlToOffscreen === 'function') {
-      const offscreen = canvas.transferControlToOffscreen();
-      worker.postMessage({ type: 'cordial-offscreen-canvas', canvas: offscreen }, [offscreen]);
-      appendLog('OffscreenCanvas transferred to Blink worker.');
-    } else {
-      appendLog('OffscreenCanvas transfer is unavailable; browser GLES3 rendering cannot be started.');
-    }
     $('#runtime-profile').textContent = activeProfile;
+    // The host bridge transfers #cordial-canvas to the worker (a canvas can be
+    // transferred only once, so the launcher must not do it as well).
     host = new CordialBrowserHostBridge({ worker, onActionRequired: requestGesture, onLog: appendLog });
+    appendLog(host.offscreenCanvas ? 'OffscreenCanvas transferred to Blink worker.' : 'OffscreenCanvas transfer is unavailable; browser GLES3 rendering cannot be started.');
     const audioPrepared = host.prepareAudioFromUserGesture();
     appendLog(`AudioContext preparation: ${audioPrepared ? 'requested' : 'unavailable'}`);
     if (host.audioContext?.sampleRate) $('#audio-rate').textContent = `${host.audioContext.sampleRate.toLocaleString()} Hz (host AudioContext)`;
@@ -357,17 +416,22 @@ function startWorkerAndLaunch() {
         return;
       }
       if (data.type === 'game-started') {
+        guestRunning = true;
         $('#runtime-state').textContent = 'Guest started';
         setLaunchStatus('Cordial guest process started.');
         return;
       }
       if (data.type === 'game-exit') {
+        guestRunning = false;
+        for (const resolve of guestExitWaiters.splice(0)) resolve();
         $('#runtime-state').textContent = 'Guest exited';
         setLaunchStatus(`Guest exited (${data.code ?? 'unknown status'}).`, data.code !== 0);
         if (config.close_on_leave === true) void stopRuntime(true);
         return;
       }
       if (data.type === 'error') {
+        guestRunning = false;
+        for (const resolve of guestExitWaiters.splice(0)) resolve();
         appendLog(`ERROR: ${data.message}`);
         $('#runtime-state').textContent = 'Startup failed';
         setLaunchStatus('Browser runtime startup failed. Open Logs or Browser Diagnostics for details.', true);
@@ -414,8 +478,16 @@ async function stopRuntime(returnToLauncher = true) {
   await leaveGameFocus();
   if (host) {
     try { host.requestRuntimeShutdown(); } catch {}
-    try { host.close(); } catch {}
   }
+  // The worker persists the profile (including a refreshed session cookie)
+  // after the guest exits. Terminating it immediately would lose that, so give
+  // it time to finish and announce game-exit.
+  if (worker && guestRunning) {
+    setLaunchStatus('Waiting for the game to exit and save your profile…');
+    await new Promise(resolve => { guestExitWaiters.push(resolve); setTimeout(resolve, 20000); });
+  }
+  guestRunning = false;
+  if (host) { try { host.close(); } catch {} }
   worker?.terminate(); worker = null; host = null;
   const oldCanvas = $('#cordial-canvas');
   if (oldCanvas?.parentNode) { const freshCanvas = oldCanvas.cloneNode(false); oldCanvas.replaceWith(freshCanvas); }
@@ -494,7 +566,7 @@ $('#build-picker').addEventListener('change', async event => {
   const file = event.target.files?.[0]; event.target.value = ''; if (!file) return;
   try { await importBuild(file); } catch (error) { toast(`Import failed: ${error.message}`); }
 });
-$('#play-button').addEventListener('click', () => startWorkerAndLaunch());
+$('#play-button').addEventListener('click', () => void startWorkerAndLaunch());
 $('#doctor-close').addEventListener('click', () => $('#doctor-dialog').close());
 $('#doctor-refresh').addEventListener('click', () => void runDiagnostics());
 $('#doctor-copy').addEventListener('click', async () => {

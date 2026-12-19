@@ -32,8 +32,11 @@ Inside Blink these become `/home/cordial/.local/share/cordial/profiles/...`
 and `/home/cordial/.config/cordial/shell.json`. Profile names use the native
 ASCII alphanumeric/underscore/hyphen restriction. The shell config is shared
 between profiles; FastFlags, plugin enablement and sessions belong to a profile; installed plugin code is shared across profiles.
-Changes made by the guest to profile/config files are copied back to OPFS after
-the guest process exits.
+Changes made by the guest to profile/config files (including deletions) are
+copied back to OPFS after the guest process exits; closing the game from the
+overlay waits (up to 20 s) for that sync before the worker is terminated. The
+encrypted `session-cookie.enc` is never staged into, or overwritten from, the
+guest filesystem.
 
 Browser persistence is origin-scoped, not a native home directory. Clearing
 site data, changing browser profiles/origins, or storage eviction can remove
@@ -51,19 +54,29 @@ keyring, not an XSS boundary, and not protection against a compromised browser
 profile. Do not use this on an untrusted origin or shared browser account. The
 cookie is never intentionally written to logs.
 
-## Roblox package import is storage, not installation yet
+## Roblox package import and validation
 
-Install / Import Roblox Build accepts `.apk` and `.xapk`, calculates SHA-256 incrementally in bounded 4 MiB chunks,
-and stores the original bytes plus metadata under
-`home/cordial/.local/share/cordial/builds/.incoming/<sha256>/`. The package is
-also copied into Blink's VFS during Play staging. The metadata is deliberately
-`pending-validation` and `launchable: false`: this frontend does **not yet**
-verify APK signatures/versions, extract XAPK splits, select a compatible
-Android x86-64 split, or unpack `lib/x86_64/libroblox.so` and all assets. The
-worker refuses to call `cordial-run` until a future validator has marked the
-content `validated-x86_64` and `launchable: true`, and still verifies that
-`lib/x86_64/libroblox.so` exists. Importing a package alone never marks it
-launchable.
+Install / Import Roblox Build accepts `.apk` and `.xapk`, hashes it incrementally
+(4 MiB chunks) and stores the original bytes plus `metadata.json` under
+`home/cordial/.local/share/cordial/builds/.incoming/<sha256>/`. Right after the
+import (and on page load for any package still `pending-validation`),
+`apk-validator.js` runs against the stored file using bounded `Blob.slice`
+reads:
+
+- parses the ZIP central directory (ZIP64 supported) and verifies the size and
+  CRC-32 of everything it unpacks;
+- parses the binary `AndroidManifest.xml` and requires package `com.roblox.client`;
+- requires an APK signature to be *present* (v1 `META-INF` or a v2+ signing block);
+- requires `lib/x86_64/libroblox.so`; extracts `lib/x86_64/*.so` to `<sha256>/lib/x86_64/`;
+- for XAPK, unpacks the nested APKs, keeps the base APK (`xapk/<name>.apk`) and
+  takes the x86_64 libraries from whichever split carries them.
+
+The outcome is written to `metadata.json` as `validated-x86_64` + `launchable: true`,
+or `rejected` with a human-readable `reason`. **The APK signature is not
+cryptographically verified** (`signature: "present-unverified"`); the launch gate
+is also metadata in same-origin storage, so it is a consistency check, not a
+security boundary. The worker re-checks that the APK and extracted libraries
+exist with the recorded sizes before calling `cordial-run`.
 
 ## Worker launch and runtime handover
 
@@ -89,9 +102,9 @@ steps:
    and cross-origin-isolated SharedArrayBuffer memory.
 
 The checked-in `web/wasm/` ABI probe is only a small integration test; it is not
-the Blink runtime. Generated `.mjs`/`.wasm`, guest ELF, and Roblox package are
-not included in this source archive. Source tests do not establish a live game
-boot.
+the Blink runtime. This archive may also carry staged `web/build/` artifacts
+(Blink loader/Wasm, the guest `cordial-run`, a GL smoke test); a Roblox package
+is never included. Source tests do not establish a live game boot.
 
 ## Build and stage locally
 
